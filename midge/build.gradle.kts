@@ -10,7 +10,7 @@ android {
     defaultConfig {
         minSdk = 26
         consumerProguardFiles("consumer-rules.pro")
-        buildConfigField("String", "VERSION", "\"0.2.2\"")
+        buildConfigField("String", "VERSION", "\"0.2.3\"")
     }
 
     buildFeatures { buildConfig = true }

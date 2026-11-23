@@ -29,7 +29,7 @@
 	* @returns {string}
 	*/
 	function maskEmail(email) {
-		const at = email.lastIndexOf("@");
+		const at = Math.max(email.lastIndexOf("@"), email.lastIndexOf("%40"));
 		if (at < 1) return email;
 		return `${email[0]}***${email.slice(at)}`;
 	}
@@ -217,9 +217,9 @@
 	/** @typedef {import('./report.js').Report} Report */
 	/** @typedef {import('./report.js').RuleId} RuleId */
 	var PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----/g;
-	var JWT = /\beyJ[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]*/g;
+	var JWT = /(?:(?<=%3[Dd]|\\u003[Dd])|(?<![A-Za-z0-9_]))eyJ[A-Za-z0-9_-]{2,}\.(?:eyJ[A-Za-z0-9_-]{2,}(?:\.[A-Za-z0-9_-]*)?|[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]*)/g;
 	var BEARER = /\b(Bearer)(\s+|%20)[A-Za-z0-9\-._~+/%]+=*/g;
-	var TAIL = /\[REDACTED\](?:%[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=-])[A-Za-z0-9%._~+/=-]*/g;
+	var TAIL = /(?<=\b(?:Bearer|Basic)(?:\s+|%20))\[REDACTED\](?:%[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=-])[A-Za-z0-9%._~+/=-]*/g;
 	var BASIC = /\b(Basic)(\s+|%20)([A-Za-z0-9+/]{6,4096}={0,2})(?![A-Za-z0-9+/=])/g;
 	var HEADER_LINE = /(?<![A-Za-z0-9-])((?:proxy-)?authorization|set-cookie|cookie|x-[A-Za-z0-9-]{0,40}(?:token|key|secret|auth|session)[A-Za-z0-9-]{0,40})(\s{0,5}:\s{0,5})([^\r\n"'\\]{1,4096})/gi;
 	var PAIR = /"(key|name)"(\s{0,10}:\s{0,10})"([^"\\\n]{1,128})"(\s{0,10},\s{0,10})"value"(\s{0,10}:\s{0,10})"((?:[^"\\\n]|\\.){0,20000})"/g;
@@ -235,9 +235,10 @@
 	var USERINFO = /\b([a-z][a-z0-9+.-]{0,20}:\/\/)([^\s/?#@:]{1,256}):([^\s/?#@]{1,256})@/gi;
 	var KEY_VALUE = /(?<![A-Za-z0-9_.\-[\]%])([A-Za-z0-9_.\-[\]%]{1,128})=([^&#;\s"'<>,)]{1,4096})/g;
 	var JSON_KEY_VALUE = /"([A-Za-z0-9_.-]{1,128})"(\s{0,10}:\s{0,10})("(?:[^"\\\n]|\\.){0,20000}"|-?\d{1,40}(?:\.\d{1,20})?)/g;
+	var JSON_KEY_VALUE_CUT = /"([A-Za-z0-9_.-]{1,128})"(\s{0,10}:\s{0,10})"((?:[^"\\\n]|\\.){1,20000})$/;
 	var ESCAPED_JSON_KEY_VALUE = /\\"([A-Za-z0-9_.-]{1,128})\\"(\s{0,10}:\s{0,10})\\"((?:[^"\\]|\\[^"]){0,20000})\\"/g;
 	var CARD = /(?<![\w-])(?:\d[ -]?){12,18}\d(?![\w-])/g;
-	var EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}/g;
+	var EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}(?:@|%40)[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}/g;
 	var PHONE = /\+\d[\d ().-]{6,30}\d/g;
 	function decodeKey(raw) {
 		let k = raw;
@@ -296,6 +297,11 @@
 			hit("bodyField");
 			return `"${key}"${sep}"${REDACTED}"`;
 		});
+		out = out.replace(JSON_KEY_VALUE_CUT, (m, key, sep, value) => {
+			if (value === "[REDACTED]" || !isSensitiveField(key, extraFieldNames)) return m;
+			hit("bodyField");
+			return `"${key}"${sep}"${REDACTED}`;
+		});
 		out = out.replace(ESCAPED_JSON_KEY_VALUE, (m, key, sep, value) => {
 			if (value === "[REDACTED]" || !isSensitiveField(key, extraFieldNames)) return m;
 			hit("bodyField");
@@ -309,7 +315,7 @@
 		out = out.replace(EMAIL, (m) => (hit("email"), maskEmail(m)));
 		out = out.replace(PHONE, (m) => {
 			const digits = m.replace(/\D/g, "").length;
-			if (digits < 8 || digits > 15) return m;
+			if (digits < 8 || digits > 17) return m;
 			hit("phone");
 			return maskPhone(m);
 		});
