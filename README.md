@@ -13,7 +13,7 @@ Android 8.0 (API 26) or later. The library is on Maven Central:
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("dev.midge:sdk:0.2.2")
+    implementation("dev.midge:sdk:0.2.4")
 }
 ```
 

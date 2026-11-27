@@ -62,6 +62,22 @@
 		return chars.map((c, i) => c >= "0" && c <= "9" && !keep.has(i) ? "*" : c).join("");
 	}
 	/**
+	* The value of a phone field (isPhoneField) masked, or null when it isn't shaped like a phone number: 7+ digits with
+	* only spaces, dashes, dots, slashes, brackets, commas and semicolons between them (one field may hold two numbers,
+	* "038 493159038 494076"), not a date. '+' numbers go through maskPhone;
+	* national ones keep only their separators and last two digits ("0-2324-0781" → "*-****-**81").
+	* @param {string} value
+	* @returns {string | null}
+	*/
+	function maskFieldPhone(value) {
+		if (!/^[+(]?\d[\d ().,;\/-]{5,80}$/.test(value) || /^\d{4}[-/.]\d{2}[-/.]\d{2}/.test(value)) return null;
+		const digits = value.replace(/\D/g, "").length;
+		if (digits < 7) return null;
+		if (value.startsWith("+")) return maskPhone(value);
+		let left = digits - 2;
+		return value.replace(/\d/g, (d) => left-- > 0 ? "*" : d);
+	}
+	/**
 	* True for 13–19 digits that pass Luhn AND start like a payment card. The first digit is the
 	* ISO/IEC 7812 major industry identifier: 2–6 are bank and payment cards (Mir, Mastercard,
 	* Amex, JCB, Diners, Visa, Discover, UnionPay, Maestro); 1 is only UATP, which has 15 digits.
@@ -162,6 +178,17 @@
 		if (SENSITIVE_FIELD_STEMS.some((s) => key.includes(s))) return true;
 		return extra.some((e) => normalizeKey(e) === key);
 	}
+	/**
+	* A field that holds a phone number (phone, mobileNo, soldToOrBillToTel, companyFaxNo, msisdn…). Its value is masked
+	* even without a leading '+', when it is shaped like a number (see maskFieldPhone). hotel, motel and intel end in
+	* "tel" without being one.
+	* @param {string} name
+	*/
+	function isPhoneField(name) {
+		const key = normalizeKey(name);
+		if (/(?:ho|mo|in)tel(?:no|number)?$/.test(key)) return false;
+		return /phone|mobile|msisdn|whatsapp|cellular|fax|tel(?:no|number)?$/.test(key);
+	}
 	var SENSITIVE_HEADER_EXACT = /* @__PURE__ */ new Set([
 		"authorization",
 		"proxy-authorization",
@@ -240,6 +267,7 @@
 	var CARD = /(?<![\w-])(?:\d[ -]?){12,18}\d(?![\w-])/g;
 	var EMAIL = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}(?:@|%40)[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}/g;
 	var PHONE = /\+\d[\d ().-]{6,30}\d/g;
+	var BASE64_FILE = /(?:data:[\w.+-]{1,100}\/[\w.+-]{1,100};base64,)?(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{1000,}={0,2}/g;
 	function decodeKey(raw) {
 		let k = raw;
 		try {
@@ -266,6 +294,11 @@
 		/** @param {RuleId} rule */
 		const hit = (rule) => report?.count(rule);
 		let out = text.replace(PRIVATE_KEY, () => (hit("privateKey"), REDACTED));
+		out = out.replace(BASE64_FILE, (m) => {
+			const run = m.slice(m.indexOf(",") + 1);
+			if (!/[0-9]/.test(run) || !/[a-z]/.test(run) || !/[A-Z]/.test(run)) return m;
+			return `[base64 file, ${Math.max(1, Math.round(run.length * 3 / 4 / 1024))} KB]`;
+		});
 		out = out.replace(JWT, () => (hit("jwt"), REDACTED));
 		out = out.replace(BEARER, (_m, word, gap) => (hit("bearer"), `${word}${gap === "%20" ? " " : gap}${REDACTED}`));
 		out = out.replace(TAIL, () => (hit("bearer"), REDACTED));
@@ -293,6 +326,10 @@
 			return `${key}=${REDACTED}`;
 		});
 		out = out.replace(JSON_KEY_VALUE, (m, key, sep, value) => {
+			if (isPhoneField(key)) {
+				const masked = maskFieldPhone(value.startsWith("\"") ? value.slice(1, -1) : value);
+				if (masked !== null) return hit("phone"), `"${key}"${sep}"${masked}"`;
+			}
 			if (value === `"[REDACTED]"` || !isSensitiveField(key, extraFieldNames)) return m;
 			hit("bodyField");
 			return `"${key}"${sep}"${REDACTED}"`;
@@ -303,6 +340,8 @@
 			return `"${key}"${sep}"${REDACTED}`;
 		});
 		out = out.replace(ESCAPED_JSON_KEY_VALUE, (m, key, sep, value) => {
+			const masked = isPhoneField(key) ? maskFieldPhone(value) : null;
+			if (masked !== null) return hit("phone"), `\\"${key}\\"${sep}\\"${masked}\\"`;
 			if (value === "[REDACTED]" || !isSensitiveField(key, extraFieldNames)) return m;
 			hit("bodyField");
 			return `\\"${key}\\"${sep}\\"${REDACTED}\\"`;
@@ -370,14 +409,19 @@
 			const out = {};
 			for (const [k, v] of Object.entries(value)) {
 				let next;
+				let masked;
 				if (pairIsSecret && k === "value" && v !== null && v !== void 0) {
 					opts.report?.count("header");
 					next = REDACTED;
 				} else if (v !== null && v !== void 0 && isSensitiveField(k, opts.extraFieldNames)) {
 					opts.report?.count("bodyField");
 					next = REDACTED;
+				} else if ((masked = phoneValue(k, v)) !== null) {
+					opts.report?.count("phone");
+					next = masked;
 				} else next = redactJson(v, opts);
-				Object.defineProperty(out, k, {
+				const key = k.length >= 6 ? redactText(k, opts) : k;
+				Object.defineProperty(out, key, {
 					value: next,
 					enumerable: true,
 					writable: true,
@@ -387,6 +431,11 @@
 			return out;
 		}
 		return value;
+	}
+	/** A phone field's number masked (a string, also for a number value), or null. @param {string} key @param {unknown} v */
+	function phoneValue(key, v) {
+		const text = typeof v === "string" ? v : Number.isInteger(v) ? String(v) : null;
+		return text !== null && isPhoneField(key) ? maskFieldPhone(text) : null;
 	}
 	/** A header or field name whose value is a secret. @param {string} name @param {RedactOptions} opts */
 	function sensitiveLabel(name, opts) {
